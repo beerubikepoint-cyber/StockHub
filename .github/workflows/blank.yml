@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: stockhub-build-${{ github.ref }}
+  group: stockhub-android-build
   cancel-in-progress: true
 
 jobs:
@@ -32,89 +32,101 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.11.1'
 
-      - name: Extract and Detect Project Root
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Detect and Extract ZIP
         shell: bash
         run: |
-          set -e
+          set -euo pipefail
 
-          ZIP_FILE="StockHub-Kotlin-GitHub.zip"
-          EXTRACT_DIR="$RUNNER_TEMP/stockhub"
+          echo "Searching for ZIP file..."
 
-          if [ ! -f "$ZIP_FILE" ]; then
-            echo "ERROR: ZIP file not found!"
+          mapfile -t ZIP_FILES < <(
+            find . -maxdepth 1 -type f -iname "*.zip" | sort
+          )
+
+          if [ "${#ZIP_FILES[@]}" -eq 0 ]; then
+            echo "ERROR: No ZIP file found in repository root."
             ls -la
             exit 1
           fi
+
+          if [ "${#ZIP_FILES[@]}" -gt 1 ]; then
+            echo "ERROR: Multiple ZIP files found."
+            printf '%s\n' "${ZIP_FILES[@]}"
+            exit 1
+          fi
+
+          ZIP_FILE="${ZIP_FILES[0]}"
+
+          echo "Found ZIP: $ZIP_FILE"
+
+          EXTRACT_DIR="$RUNNER_TEMP/stockhub_project"
 
           mkdir -p "$EXTRACT_DIR"
 
           unzip -q "$ZIP_FILE" -d "$EXTRACT_DIR"
 
-          echo "ZIP extracted successfully"
-          echo "Searching Kotlin project..."
+          echo "ZIP extracted successfully."
 
-          PROJECT_ROOT=""
+          echo "Searching for Gradle project..."
 
-          while IFS= read -r SETTINGS_FILE; do
-            CANDIDATE="$(dirname "$SETTINGS_FILE")"
+          GRADLE_FILE=$(find "$EXTRACT_DIR" \
+            -type f -name "gradlew" -print -quit)
 
-            if [ -f "$CANDIDATE/app/build.gradle.kts" ] && \
-               [ -f "$CANDIDATE/build.gradle.kts" ]; then
-              PROJECT_ROOT="$CANDIDATE"
-              break
-            fi
-          done < <(find "$EXTRACT_DIR" -type f -name settings.gradle.kts)
-
-          if [ -z "$PROJECT_ROOT" ]; then
-            echo "ERROR: Valid Kotlin project not found!"
-            echo "Extracted files:"
-            find "$EXTRACT_DIR" -maxdepth 5 -type f | head -100
+          if [ -z "$GRADLE_FILE" ]; then
+            echo "ERROR: Gradle wrapper (gradlew) not found."
+            find "$EXTRACT_DIR" -maxdepth 4 -type f | head -100
             exit 1
           fi
 
-          echo "Project found: $PROJECT_ROOT"
+          PROJECT_DIR=$(dirname "$GRADLE_FILE")
 
-          rsync -a \
-            --exclude='.github/' \
-            --exclude='*.zip' \
-            "$PROJECT_ROOT/" "$GITHUB_WORKSPACE/"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          echo "Final project structure:"
-          ls -la
-          ls -la app
+          echo "Project root detected: $PROJECT_DIR"
 
-          test -f settings.gradle.kts
-          test -f build.gradle.kts
-          test -f app/build.gradle.kts
-          test -f app/src/main/AndroidManifest.xml
-
-          echo "Project verification successful!"
+          chmod +x "$PROJECT_DIR/gradlew"
 
       - name: Build Debug APK
+        shell: bash
         run: |
-          gradle --no-daemon \
-            --stacktrace \
-            :app:assembleDebug
+          set -euo pipefail
+
+          cd "$PROJECT_DIR"
+
+          echo "Building StockHub Debug APK..."
+
+          ./gradlew --no-daemon clean assembleDebug
 
       - name: Verify APK
+        shell: bash
         run: |
-          APK="app/build/outputs/apk/debug/app-debug.apk"
+          set -euo pipefail
 
-          if [ ! -f "$APK" ]; then
-            echo "APK not found!"
+          APK=$(find "$PROJECT_DIR" \
+            -type f \
+            -path "*/build/outputs/apk/debug/*.apk" \
+            -print -quit)
+
+          if [ -z "$APK" ]; then
+            echo "ERROR: Debug APK not generated."
             exit 1
           fi
 
-          echo "APK generated successfully!"
-          ls -lh "$APK"
+          mkdir -p "$GITHUB_WORKSPACE/output"
+
+          cp "$APK" "$GITHUB_WORKSPACE/output/StockHub-debug.apk"
+
+          echo "APK successfully generated!"
+          ls -lh "$GITHUB_WORKSPACE/output/StockHub-debug.apk"
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
           name: StockHub-Debug-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: output/StockHub-debug.apk
           if-no-files-found: error
           retention-days: 14
