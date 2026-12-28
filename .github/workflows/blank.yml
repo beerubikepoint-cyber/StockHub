@@ -30,109 +30,107 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Detect and Extract ZIP
+      - name: Extract and Detect Android Project
         shell: bash
         run: |
           set -euo pipefail
 
-          echo "Searching for ZIP..."
-
           mapfile -t ZIP_FILES < <(
-            find . -maxdepth 1 -type f -iname "*.zip" | sort
+            find . -maxdepth 1 -type f -iname "*.zip"
           )
 
-          if [ "${#ZIP_FILES[@]}" -eq 0 ]; then
-            echo "ERROR: ZIP file not found!"
+          if [ "${#ZIP_FILES[@]}" -ne 1 ]; then
+            echo "Expected exactly one ZIP file."
             ls -la
             exit 1
           fi
 
-          if [ "${#ZIP_FILES[@]}" -gt 1 ]; then
-            echo "ERROR: Multiple ZIP files found!"
-            printf '%s\n' "${ZIP_FILES[@]}"
-            exit 1
-          fi
-
-          ZIP_FILE="${ZIP_FILES[0]}"
-
           EXTRACT_DIR="$RUNNER_TEMP/stockhub_project"
-
           mkdir -p "$EXTRACT_DIR"
 
-          unzip -q "$ZIP_FILE" -d "$EXTRACT_DIR"
+          unzip -q "${ZIP_FILES[0]}" -d "$EXTRACT_DIR"
 
-          GRADLE_FILE=$(find "$EXTRACT_DIR" \
-            -type f -name gradlew -print -quit)
+          SETTINGS=$(find "$EXTRACT_DIR" \
+            -type f \( -name "settings.gradle.kts" -o -name "settings.gradle" \) \
+            -not -path "*/.gradle/*" -print -quit)
 
-          if [ -z "$GRADLE_FILE" ]; then
-            echo "ERROR: gradlew not found inside ZIP!"
-            find "$EXTRACT_DIR" -maxdepth 5 -type f | head -100
+          if [ -z "$SETTINGS" ]; then
+            echo "ERROR: settings.gradle not found!"
+            find "$EXTRACT_DIR" -maxdepth 4 -type f
             exit 1
           fi
 
-          PROJECT_DIR=$(dirname "$GRADLE_FILE")
+          PROJECT_DIR=$(dirname "$SETTINGS")
+
+          if [ ! -f "$PROJECT_DIR/build.gradle.kts" ] && \
+             [ ! -f "$PROJECT_DIR/build.gradle" ]; then
+            echo "ERROR: Root build.gradle not found!"
+            exit 1
+          fi
+
+          if [ ! -d "$PROJECT_DIR/app" ]; then
+            echo "ERROR: Android app module not found!"
+            exit 1
+          fi
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          chmod +x "$PROJECT_DIR/gradlew"
+          echo "Android project detected: $PROJECT_DIR"
+          ls -la "$PROJECT_DIR"
 
-          echo "Project found: $PROJECT_DIR"
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
 
-      - name: Setup Android SDK Manually
+      - name: Setup Android SDK
         shell: bash
         run: |
           set -euo pipefail
 
-          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
 
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
 
-          echo "Searching SDK Manager..."
-
           SDKMANAGER=$(find "$SDK/cmdline-tools" \
-            -type f -name sdkmanager 2>/dev/null | sort -V | tail -n 1)
+            -type f -name sdkmanager 2>/dev/null |
+            sort -V | tail -n 1)
 
           if [ -z "$SDKMANAGER" ]; then
-            echo "ERROR: sdkmanager not found!"
+            echo "ERROR: Android SDK Manager not found!"
             exit 1
           fi
 
-          echo "SDK Manager: $SDKMANAGER"
-
-          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-
-          cd "$PROJECT_DIR"
-
-          COMPILE_SDK=$(grep -RhoE \
-            'compileSdk(Version)?[[:space:]]*=[[:space:]]*[0-9]+' \
-            --include="*.gradle" \
-            --include="*.gradle.kts" . |
-            grep -oE '[0-9]+' | head -n 1 || true)
+          COMPILE_SDK=$(grep -hEo \
+            'compileSdk(Version)?[[:space:]]*(=|[[:space:]])[[:space:]]*[0-9]+' \
+            "$PROJECT_DIR/app/build.gradle.kts" \
+            "$PROJECT_DIR/app/build.gradle" 2>/dev/null |
+            grep -oE '[0-9]+' | tail -n 1 || true)
 
           if [ -z "$COMPILE_SDK" ]; then
-            COMPILE_SDK=35
+            echo "ERROR: compileSdk not found in app build file!"
+            exit 1
           fi
 
-          echo "Detected compile SDK: $COMPILE_SDK"
+          echo "Installing Android SDK $COMPILE_SDK"
+
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
 
           "$SDKMANAGER" --install \
             "platform-tools" \
             "platforms;android-$COMPILE_SDK"
 
-          echo "Android SDK setup completed."
-
-      - name: Build Debug APK
+      - name: Build StockHub Debug APK
         shell: bash
         run: |
           set -euo pipefail
 
           cd "$PROJECT_DIR"
 
-          ./gradlew --no-daemon clean assembleDebug
+          gradle --version
+
+          gradle --no-daemon clean assembleDebug
 
       - name: Verify APK
         shell: bash
@@ -153,9 +151,10 @@ jobs:
 
           cp "$APK" "$GITHUB_WORKSPACE/output/StockHub-debug.apk"
 
-          ls -lh "$GITHUB_WORKSPACE/output/StockHub-debug.apk"
+          echo "APK BUILD SUCCESS!"
+          ls -lh "$GITHUB_WORKSPACE/output/"
 
-      - name: Upload Debug APK
+      - name: Upload StockHub APK
         uses: actions/upload-artifact@v4
         with:
           name: StockHub-Debug-APK
