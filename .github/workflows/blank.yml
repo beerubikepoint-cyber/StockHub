@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   build:
-    name: Extract ZIP and Build APK
+    name: Extract and Build StockHub APK
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
@@ -35,31 +35,63 @@ jobs:
         with:
           gradle-version: '8.11.1'
 
-      - name: Extract StockHub ZIP
+      - name: Extract and Detect Project Root
         shell: bash
         run: |
           set -e
 
-          ZIP_FILE="StockHub.zip"
+          ZIP_FILE="StockHub-Kotlin-GitHub.zip"
+          EXTRACT_DIR="$RUNNER_TEMP/stockhub"
 
           if [ ! -f "$ZIP_FILE" ]; then
-            echo "ERROR: StockHub ZIP not found!"
+            echo "ERROR: ZIP file not found!"
             ls -la
             exit 1
           fi
 
-          mkdir -p "$RUNNER_TEMP/stockhub-extracted"
+          mkdir -p "$EXTRACT_DIR"
 
-          unzip -q "$ZIP_FILE" \
-            -d "$RUNNER_TEMP/stockhub-extracted"
-
-          cp -a "$RUNNER_TEMP/stockhub-extracted/." .
+          unzip -q "$ZIP_FILE" -d "$EXTRACT_DIR"
 
           echo "ZIP extracted successfully"
+          echo "Searching Kotlin project..."
+
+          PROJECT_ROOT=""
+
+          while IFS= read -r SETTINGS_FILE; do
+            CANDIDATE="$(dirname "$SETTINGS_FILE")"
+
+            if [ -f "$CANDIDATE/app/build.gradle.kts" ] && \
+               [ -f "$CANDIDATE/build.gradle.kts" ]; then
+              PROJECT_ROOT="$CANDIDATE"
+              break
+            fi
+          done < <(find "$EXTRACT_DIR" -type f -name settings.gradle.kts)
+
+          if [ -z "$PROJECT_ROOT" ]; then
+            echo "ERROR: Valid Kotlin project not found!"
+            echo "Extracted files:"
+            find "$EXTRACT_DIR" -maxdepth 5 -type f | head -100
+            exit 1
+          fi
+
+          echo "Project found: $PROJECT_ROOT"
+
+          rsync -a \
+            --exclude='.github/' \
+            --exclude='*.zip' \
+            "$PROJECT_ROOT/" "$GITHUB_WORKSPACE/"
+
+          echo "Final project structure:"
+          ls -la
+          ls -la app
 
           test -f settings.gradle.kts
           test -f build.gradle.kts
           test -f app/build.gradle.kts
+          test -f app/src/main/AndroidManifest.xml
+
+          echo "Project verification successful!"
 
       - name: Build Debug APK
         run: |
@@ -72,10 +104,11 @@ jobs:
           APK="app/build/outputs/apk/debug/app-debug.apk"
 
           if [ ! -f "$APK" ]; then
-            echo "APK not generated!"
+            echo "APK not found!"
             exit 1
           fi
 
+          echo "APK generated successfully!"
           ls -lh "$APK"
 
       - name: Upload Debug APK
