@@ -1,3 +1,4 @@
+
 name: StockHub Kotlin Debug APK
 
 on:
@@ -10,12 +11,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: stockhub-android-build
+  group: stockhub-build
   cancel-in-progress: true
 
 jobs:
   build:
-    name: Extract and Build StockHub APK
+    name: Build StockHub Android APK
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
@@ -29,60 +30,73 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Extract and Detect Android Project
+      - name: Detect and Extract Project
         shell: bash
         run: |
           set -euo pipefail
 
-          mapfile -t ZIP_FILES < <(
-            find . -maxdepth 1 -type f -iname "*.zip"
-          )
+          ROOT="$GITHUB_WORKSPACE"
 
-          if [ "${#ZIP_FILES[@]}" -ne 1 ]; then
-            echo "Expected exactly one ZIP file."
-            ls -la
-            exit 1
-          fi
-
-          EXTRACT_DIR="$RUNNER_TEMP/stockhub_project"
-          mkdir -p "$EXTRACT_DIR"
-
-          unzip -q "${ZIP_FILES[0]}" -d "$EXTRACT_DIR"
-
-          SETTINGS=$(find "$EXTRACT_DIR" \
-            -type f \( -name "settings.gradle.kts" -o -name "settings.gradle" \) \
-            -not -path "*/.gradle/*" -print -quit)
+          SETTINGS=$(find "$ROOT" -maxdepth 2 \
+            -type f \( -name settings.gradle.kts -o -name settings.gradle \) \
+            -print -quit)
 
           if [ -z "$SETTINGS" ]; then
-            echo "ERROR: settings.gradle not found!"
-            find "$EXTRACT_DIR" -maxdepth 4 -type f
+            mapfile -t ZIPS < <(
+              find "$ROOT" -maxdepth 1 -type f -iname "*.zip"
+            )
+
+            if [ "${#ZIPS[@]}" -eq 0 ]; then
+              echo "ERROR: No project or ZIP found!"
+              exit 1
+            fi
+
+            if [ "${#ZIPS[@]}" -gt 1 ]; then
+              echo "ERROR: Multiple ZIP files found!"
+              printf '%s\n' "${ZIPS[@]}"
+              exit 1
+            fi
+
+            EXTRACT="$RUNNER_TEMP/stockhub"
+            mkdir -p "$EXTRACT"
+
+            unzip -q "${ZIPS[0]}" -d "$EXTRACT"
+
+            SETTINGS=$(find "$EXTRACT" \
+              -type f \( -name settings.gradle.kts -o -name settings.gradle \) \
+              -print -quit)
+          fi
+
+          if [ -z "$SETTINGS" ]; then
+            echo "ERROR: Gradle settings file not found!"
             exit 1
           fi
 
           PROJECT_DIR=$(dirname "$SETTINGS")
 
-          if [ ! -f "$PROJECT_DIR/build.gradle.kts" ] && \
-             [ ! -f "$PROJECT_DIR/build.gradle" ]; then
-            echo "ERROR: Root build.gradle not found!"
+          if [ ! -d "$PROJECT_DIR/app" ]; then
+            echo "ERROR: App module not found!"
             exit 1
           fi
 
-          if [ ! -d "$PROJECT_DIR/app" ]; then
-            echo "ERROR: Android app module not found!"
+          if [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
+            echo "ERROR: App Gradle configuration missing!"
             exit 1
           fi
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          echo "Android project detected: $PROJECT_DIR"
+          echo "Detected project:"
+          echo "$PROJECT_DIR"
+
           ls -la "$PROJECT_DIR"
 
-      - name: Setup Gradle
+      - name: Setup Gradle 8.11.1
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.11'
+          gradle-version: '8.11.1'
 
-      - name: Setup Android SDK
+      - name: Setup Android SDK 35
         shell: bash
         run: |
           set -euo pipefail
@@ -97,57 +111,40 @@ jobs:
             sort -V | tail -n 1)
 
           if [ -z "$SDKMANAGER" ]; then
-            echo "ERROR: Android SDK Manager not found!"
+            echo "ERROR: sdkmanager not found!"
             exit 1
           fi
-
-          COMPILE_SDK=$(grep -hEo \
-            'compileSdk(Version)?[[:space:]]*(=|[[:space:]])[[:space:]]*[0-9]+' \
-            "$PROJECT_DIR/app/build.gradle.kts" \
-            "$PROJECT_DIR/app/build.gradle" 2>/dev/null |
-            grep -oE '[0-9]+' | tail -n 1 || true)
-
-          if [ -z "$COMPILE_SDK" ]; then
-            echo "ERROR: compileSdk not found in app build file!"
-            exit 1
-          fi
-
-          echo "Installing Android SDK $COMPILE_SDK"
 
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
 
           "$SDKMANAGER" --install \
             "platform-tools" \
-            "platforms;android-$COMPILE_SDK"
+            "platforms;android-35" \
+            "build-tools;35.0.0"
 
-      - name: Build StockHub Debug APK
+          echo "Android SDK ready!"
+
+      - name: Build Debug APK
         shell: bash
         run: |
           set -euo pipefail
 
           cd "$PROJECT_DIR"
 
-          if [ -f "./gradlew" ]; then
-            chmod +x ./gradlew
-            ./gradlew --version
-            ./gradlew --no-daemon clean assembleDebug
-          else
-            gradle --version
-            gradle --no-daemon clean assembleDebug
-          fi
+          gradle --version
+
+          gradle --no-daemon clean :app:assembleDebug
 
       - name: Verify APK
         shell: bash
         run: |
           set -euo pipefail
 
-          APK=$(find "$PROJECT_DIR" \
-            -type f \
-            -path "*/build/outputs/apk/debug/*.apk" \
-            -print -quit)
+          APK="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
 
-          if [ -z "$APK" ]; then
-            echo "ERROR: APK not generated!"
+          if [ ! -f "$APK" ]; then
+            echo "ERROR: APK file not generated!"
+            find "$PROJECT_DIR" -type f -name "*.apk"
             exit 1
           fi
 
@@ -155,10 +152,10 @@ jobs:
 
           cp "$APK" "$GITHUB_WORKSPACE/output/StockHub-debug.apk"
 
-          echo "APK BUILD SUCCESS!"
+          echo "APK successfully generated!"
           ls -lh "$GITHUB_WORKSPACE/output/"
 
-      - name: Upload StockHub APK
+      - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
           name: StockHub-Debug-APK
