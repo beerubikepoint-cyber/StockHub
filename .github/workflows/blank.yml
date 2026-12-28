@@ -33,35 +33,30 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Detect and Extract ZIP
         shell: bash
         run: |
           set -euo pipefail
 
-          echo "Searching for ZIP file..."
+          echo "Searching for ZIP..."
 
           mapfile -t ZIP_FILES < <(
             find . -maxdepth 1 -type f -iname "*.zip" | sort
           )
 
           if [ "${#ZIP_FILES[@]}" -eq 0 ]; then
-            echo "ERROR: No ZIP file found in repository root."
+            echo "ERROR: ZIP file not found!"
             ls -la
             exit 1
           fi
 
           if [ "${#ZIP_FILES[@]}" -gt 1 ]; then
-            echo "ERROR: Multiple ZIP files found."
+            echo "ERROR: Multiple ZIP files found!"
             printf '%s\n' "${ZIP_FILES[@]}"
             exit 1
           fi
 
           ZIP_FILE="${ZIP_FILES[0]}"
-
-          echo "Found ZIP: $ZIP_FILE"
 
           EXTRACT_DIR="$RUNNER_TEMP/stockhub_project"
 
@@ -69,16 +64,12 @@ jobs:
 
           unzip -q "$ZIP_FILE" -d "$EXTRACT_DIR"
 
-          echo "ZIP extracted successfully."
-
-          echo "Searching for Gradle project..."
-
           GRADLE_FILE=$(find "$EXTRACT_DIR" \
-            -type f -name "gradlew" -print -quit)
+            -type f -name gradlew -print -quit)
 
           if [ -z "$GRADLE_FILE" ]; then
-            echo "ERROR: Gradle wrapper (gradlew) not found."
-            find "$EXTRACT_DIR" -maxdepth 4 -type f | head -100
+            echo "ERROR: gradlew not found inside ZIP!"
+            find "$EXTRACT_DIR" -maxdepth 5 -type f | head -100
             exit 1
           fi
 
@@ -86,9 +77,53 @@ jobs:
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          echo "Project root detected: $PROJECT_DIR"
-
           chmod +x "$PROJECT_DIR/gradlew"
+
+          echo "Project found: $PROJECT_DIR"
+
+      - name: Setup Android SDK Manually
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+
+          echo "Searching SDK Manager..."
+
+          SDKMANAGER=$(find "$SDK/cmdline-tools" \
+            -type f -name sdkmanager 2>/dev/null | sort -V | tail -n 1)
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager not found!"
+            exit 1
+          fi
+
+          echo "SDK Manager: $SDKMANAGER"
+
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+
+          cd "$PROJECT_DIR"
+
+          COMPILE_SDK=$(grep -RhoE \
+            'compileSdk(Version)?[[:space:]]*=[[:space:]]*[0-9]+' \
+            --include="*.gradle" \
+            --include="*.gradle.kts" . |
+            grep -oE '[0-9]+' | head -n 1 || true)
+
+          if [ -z "$COMPILE_SDK" ]; then
+            COMPILE_SDK=35
+          fi
+
+          echo "Detected compile SDK: $COMPILE_SDK"
+
+          "$SDKMANAGER" --install \
+            "platform-tools" \
+            "platforms;android-$COMPILE_SDK"
+
+          echo "Android SDK setup completed."
 
       - name: Build Debug APK
         shell: bash
@@ -96,8 +131,6 @@ jobs:
           set -euo pipefail
 
           cd "$PROJECT_DIR"
-
-          echo "Building StockHub Debug APK..."
 
           ./gradlew --no-daemon clean assembleDebug
 
@@ -112,7 +145,7 @@ jobs:
             -print -quit)
 
           if [ -z "$APK" ]; then
-            echo "ERROR: Debug APK not generated."
+            echo "ERROR: APK not generated!"
             exit 1
           fi
 
@@ -120,7 +153,6 @@ jobs:
 
           cp "$APK" "$GITHUB_WORKSPACE/output/StockHub-debug.apk"
 
-          echo "APK successfully generated!"
           ls -lh "$GITHUB_WORKSPACE/output/StockHub-debug.apk"
 
       - name: Upload Debug APK
